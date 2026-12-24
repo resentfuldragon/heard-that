@@ -416,10 +416,11 @@ func TestDownloadWaitsForInternet(t *testing.T) {
 	if err := fetchNow(t, m, home); err != nil || !m.ready(home) {
 		t.Fatal(err)
 	}
-	m = shop(t, func(int32, http.ResponseWriter, *http.Request, []byte) { panic(http.ErrAbortHandler) })
-	start, home := time.Now(), t.TempDir()
-	if err := fetchNow(t, m, home); err == nil || time.Since(start) > 40*retryWait {
-		t.Error("kept somebody waiting without any internet: ", err)
+	// There never was any: somebody is waiting for an answer, so not for long.
+	var tries atomic.Int32
+	m = shop(t, func(int32, http.ResponseWriter, *http.Request, []byte) { tries.Add(1); panic(http.ErrAbortHandler) })
+	if err := fetchNow(t, m, t.TempDir()); err == nil || tries.Load() > 10 {
+		t.Errorf("kept trying without any internet: %d tries, %v", tries.Load(), err)
 	}
 }
 
