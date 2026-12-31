@@ -8,13 +8,50 @@ It works offline on Windows 10 and 11 and on Linux (64-bit Intel or AMD). Your r
 
 ## Install
 
-Get the latest version from the Releases page of this repository.
+Pick the download for your computer. These links always fetch the newest version.
 
-**Windows:** right-click `Heard-That-Windows.zip`, choose **Extract All**, and open `Heard That.exe` in the new folder. Keep the `engine` folder next to it. The app isn't signed, so Windows may warn about an unknown publisher. Click **More info**, then **Run anyway**.
+| Your computer | Download |
+| --- | --- |
+| Windows 10 or 11 (64-bit) | [HeardThat-Setup-Windows-x64.exe](https://github.com/resentfuldragon/heard-that/releases/latest/download/HeardThat-Setup-Windows-x64.exe) |
+| Ubuntu, Debian or Linux Mint | [heard-that-linux-amd64.deb](https://github.com/resentfuldragon/heard-that/releases/latest/download/heard-that-linux-amd64.deb) |
+| Any other 64-bit Linux, or no admin rights | [HeardThat-Linux-x86_64.AppImage](https://github.com/resentfuldragon/heard-that/releases/latest/download/HeardThat-Linux-x86_64.AppImage) |
 
-**Linux:** unpack `Heard-That-Linux.tar.gz` and run `./install.sh` in the `heard-that` folder. It adds the app to your menu, for your user only. `./install.sh --remove` takes it away again.
+Everything the app needs is inside the download. You don't need to install anything else first.
 
-The first time, the app downloads a speech model. That is the only thing it ever uses the internet for.
+### Windows
+
+1. Open `HeardThat-Setup-Windows-x64.exe`.
+2. The installer isn't signed yet, so Windows may say it protected your PC. Click **More info**, then **Run anyway**.
+3. Click through the setup. It doesn't need administrator rights. You can choose whether you want a desktop shortcut.
+4. Open **Heard That** from the Start menu.
+
+To remove it, go to **Settings → Apps → Installed apps**, find **Heard That** and choose **Uninstall**.
+
+### Ubuntu, Debian and Linux Mint
+
+1. Open `heard-that-linux-amd64.deb`. It opens in your software installer (in Mint this is **Package Installer**). Click **Install** and type your password.
+   Or, in a terminal in your Downloads folder: `sudo apt install ./heard-that-linux-amd64.deb`
+2. Open **Heard That** from your app menu.
+
+To remove it: `sudo apt remove heard-that`, or remove it in your software manager.
+
+### Any 64-bit Linux, without installing (AppImage)
+
+1. Move `HeardThat-Linux-x86_64.AppImage` to wherever you want to keep it, for example a folder called `Applications` in your home folder.
+2. Make it runnable: right-click it, open **Properties → Permissions** and tick **Allow executing file as program**. Or, in a terminal: `chmod +x HeardThat-Linux-x86_64.AppImage`
+3. Double-click it. The first time, it also adds Heard That to your app menu, for your user only.
+
+If it doesn't start, your system may lack FUSE. Install the `fuse3` package (or `fuse` on older systems), or run it as `./HeardThat-Linux-x86_64.AppImage --appimage-extract-and-run`.
+
+To remove it: run `./HeardThat-Linux-x86_64.AppImage --remove-menu`, then delete the file.
+
+### Check a download (optional)
+
+`SHA256SUMS.txt` on the same release lists the checksum of each file. On Linux: `sha256sum -c SHA256SUMS.txt --ignore-missing`.
+
+### What it downloads
+
+The first time, the app downloads a speech model. It comes straight from where the speech engine's makers publish it (the sherpa-onnx project), not from this repository. That is the only thing it ever uses the internet for. The installers themselves never fetch anything.
 
 | Model | Download | An hour of sound takes about |
 | --- | --- | --- |
@@ -40,15 +77,18 @@ It reads the usual formats: MP4, MOV, MKV, AVI, WMV, WebM, MTS, MPG, MP3, M4A, W
 - Your recordings are never changed, moved or deleted. Subtitles and text files are new files, and nothing is overwritten.
 - What was heard is kept in `%LOCALAPPDATA%\Heard That` on Windows and in `~/.local/share/heard-that` on Linux. Anyone who can open your files can read it there.
 - If the window doesn't open within 25 seconds, the app opens in your browser instead. `log.txt` in the folder above says why.
-- On Linux the window needs WebKitGTK (`libwebkit2gtk-4.1`), which most desktops already have. Without it, the app uses your browser.
+- On Linux the window needs WebKitGTK (`libwebkit2gtk-4.1`), which most desktops already have and the `.deb` brings along. Without it, the app uses your browser.
+- On Windows the window uses Microsoft Edge WebView2, which comes with Windows 11 and up-to-date Windows 10. Without it, the app uses your browser.
 
 ## Build it yourself
 
-You need Linux with [Go](https://go.dev/dl/), `zip`, `curl`, `git`, `gcc`, `make`, `nasm` and `gcc-mingw-w64-x86-64`. This makes both downloads in `dist/`. The first time it also fetches the speech engine and builds a small FFmpeg, which takes a few minutes:
+You need Linux with [Go](https://go.dev/dl/), `curl`, `git`, `gcc`, `make`, `nasm`, `gcc-mingw-w64-x86-64`, `nsis` and `desktop-file-utils`. This makes the three installers and `SHA256SUMS.txt` in `dist/`. The first time it also fetches the speech engine, the AppImage tools and builds a small FFmpeg, which takes a few minutes:
 
 ```bash
 ./build.sh
 ```
+
+The app folders the installers are made from are left in `dist/app/`, for trying it without installing.
 
 To run all the tests, fetch the English model as well:
 
@@ -70,8 +110,15 @@ HEARD_THAT_ENGINE="$PWD/deps/linux" HEARD_THAT_MODELS="$PWD/deps/models" go test
 | `models.go` | Downloading speech models |
 | `platform_*.go`, `window*.go`, `run_*.go` | What differs between Windows and Linux |
 | `deps.sh`, `ffmpeg.sh` | Collecting the parts that aren't Go |
+| `packaging/` | The Windows setup, the `.deb` and the AppImage, and the scripts that try them out |
+| `.github/workflows/build.yml` | Tests, builds, tries out and publishes the installers |
 
-To publish a version, make a new release on GitHub with a tag such as `v1.0`. GitHub tests it on Windows and Linux, builds both downloads and adds them to the release a while later.
+To publish a version:
+
+1. Change the version in `main.go` (`const version = "1.2.3"`) and in `winres/winres.json` (`1.2.3.0` and `1.2.3`), then run `go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --arch amd64`.
+2. Commit, then tag and push: `git tag v1.2.3 && git push origin v1.2.3`.
+
+GitHub then tests it on Windows and Linux, builds the installers, installs and starts each one on a fresh machine, and adds them to the release for that tag. You can also run **Build and release** by hand from the Actions tab, with or without a tag.
 
 ## License
 

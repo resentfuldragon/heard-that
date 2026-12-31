@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 )
 
-const version = "1.0"
+const version = "1.1.0"
 
 func main() {
 	serve := flag.String("serve", "", "only run the engine on this address and print its URL")
