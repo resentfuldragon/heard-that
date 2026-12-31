@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Heard That
+GenericName=Speech search
+Comment=Search what was said in your videos and recordings
+Exec=heard-that
+Icon=heard-that
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=transcribe;speech;search;subtitles;video;podcast;
+StartupWMClass=heard-that

@@ -1,0 +1,39 @@
+#!/bin/sh
+# Starts Heard That from inside the AppImage. On a normal start it also puts the app
+# in your menu, for your user only, pointing at wherever this AppImage now is.
+#   --remove-menu   takes the menu entry away again
+here="$(dirname "$(readlink -f "$0")")"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+menu="$data/applications/heard-that-appimage.desktop"
+icon="$data/icons/hicolor/scalable/apps/heard-that.svg"
+
+if [ "$1" = "--remove-menu" ]; then
+  rm -f "$menu"
+  echo "Heard That is no longer in your menu. Delete the AppImage file to remove the app."
+  echo "What it heard is kept in $data/heard-that; delete that folder too if you don't want it."
+  exit 0
+fi
+
+# Only for a plain start from the AppImage, and not when the system package is
+# installed, which has a menu entry of its own.
+if [ $# -eq 0 ] && [ -n "$APPIMAGE" ] && [ ! -e /usr/share/applications/heard-that.desktop ]; then
+  path=$(printf '%s' "$APPIMAGE" | sed 's/[\\"`$]/\\&/g')
+  want="[Desktop Entry]
+Type=Application
+Name=Heard That
+GenericName=Speech search
+Comment=Search what was said in your videos and recordings
+Exec=\"$path\"
+Icon=heard-that
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=heard-that
+X-AppImage-Remove=\"$path\" --remove-menu"
+  if [ "$(cat "$menu" 2>/dev/null)" != "$want" ]; then
+    mkdir -p "$(dirname "$menu")" "$(dirname "$icon")" &&
+      cp "$here/heard-that.svg" "$icon" 2>/dev/null &&
+      printf '%s\n' "$want" > "$menu.tmp" && mv "$menu.tmp" "$menu" || true
+  fi
+fi
+
+exec "$here/usr/lib/heard-that/heard-that" "$@"

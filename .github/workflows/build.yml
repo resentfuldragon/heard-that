@@ -1,22 +1,43 @@
-name: Build
+name: Build and release
 
+# Every push and pull request: test on Windows and Linux, build the installers and
+# try them out. A version tag (v1.2.3) also publishes them to that tag's release.
+# Run it by hand (Actions > Build and release > Run workflow) to build installers,
+# and give a tag that already exists to (re)publish that release.
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Publish to the release of this existing tag, e.g. v1.2.3 (leave empty to only build)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The tag to publish, if any, and the code to build.
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+  SOURCE_REF: ${{ inputs.tag || github.ref }}
+
 jobs:
-  # The speech engine, ffmpeg and a speech model, for the tests and the downloads.
+  # The speech engine, ffmpeg and a speech model, for the tests and the installers.
   # Built once and kept until one of the two scripts changes.
   engine:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_REF }}
       - uses: actions/cache@v6
         id: kept
         with:
@@ -48,6 +69,8 @@ jobs:
       HEARD_THAT_MODELS: ${{ github.workspace }}/deps/models
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_REF }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -70,14 +93,15 @@ jobs:
         env:
           HEARD_THAT_ENGINE: ${{ github.workspace }}\deps\windows
 
+  # The installers are all made on Linux: NSIS makes the Windows setup.
   build:
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write # to publish a release
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_REF }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -85,22 +109,152 @@ jobs:
         with:
           name: engine
       - run: tar -xf deps.tar
-      - run: ./build.sh
+      - name: Install the packaging tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis desktop-file-utils
+      - name: Check that the tag matches the version in main.go
+        if: env.RELEASE_TAG != ''
+        run: |
+          version=$(sed -n 's/^const version = "\(.*\)"/\1/p' main.go)
+          if [ "v$version" != "$RELEASE_TAG" ]; then
+            echo "::error::The tag is $RELEASE_TAG but main.go says $version. Bump the version in main.go and winres/winres.json first."
+            exit 1
+          fi
+
+      # ---- CODE SIGNING: not yet, as there is no certificate. -------------------------
+      # Once there is one, store it as repository secrets, install a signing tool here
+      # (for example: sudo apt-get install -y osslsigncode), and give build.sh a command
+      # that signs the Windows file named as its last argument, through SIGN_COMMAND
+      # below. build.sh then signs Heard That.exe, the uninstaller and the setup.
+      # ------------------------------------------------------------------------------------
+      - name: Build the installers
+        run: ./build.sh
+        # env:
+        #   SIGN_COMMAND: ./sign.sh   # e.g. osslsigncode sign -pkcs12 cert.pfx -pass "$CERT_PASSWORD" -t http://timestamp.digicert.com ...
+        #   CERT_PASSWORD: ${{ secrets.CERT_PASSWORD }}
+
       - uses: actions/upload-artifact@v7
         with:
-          name: Heard-That
+          name: installers
           path: |
-            dist/Heard-That-Windows.zip
-            dist/Heard-That-Linux.tar.gz
-      - name: Add the downloads to the release
-        if: startsWith(github.ref, 'refs/tags/v')
+            dist/HeardThat-Setup-Windows-x64.exe
+            dist/heard-that-linux-amd64.deb
+            dist/HeardThat-Linux-x86_64.AppImage
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  # Install, run and remove the Linux packages, as a user would.
+  try-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_REF }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine
+      - run: tar -xf deps.tar
+      - uses: actions/download-artifact@v8
+        with:
+          name: installers
+          path: dist
+      - name: Check the downloads against SHA256SUMS.txt
+        run: cd dist && sha256sum -c SHA256SUMS.txt
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils
+      - name: Install the .deb and start the app
+        run: packaging/linux/smoke.sh install-deb dist
+      - name: Listen to a recording with the installed engine
+        run: go test -count=1 -v -run 'TestFromFileToAnswer|TestSoundInParts' .
+        env:
+          HEARD_THAT_ENGINE: /usr/lib/heard-that/engine
+          HEARD_THAT_MODELS: ${{ github.workspace }}/deps/models
+      - name: Remove the .deb
+        run: packaging/linux/smoke.sh remove-deb
+      - name: Start the AppImage
+        run: packaging/linux/smoke.sh appimage dist
+      - name: Install the .deb on Debian 12 and Ubuntu 22.04
+        run: |
+          for image in debian:12 ubuntu:22.04; do
+            echo "== $image"
+            docker run --rm -v "$PWD:/w" -w /w "$image" sh -c '
+              apt-get update -qq && apt-get install -y -qq curl procps >/dev/null &&
+              packaging/linux/smoke.sh install-deb dist && packaging/linux/smoke.sh remove-deb'
+          done
+
+  # Install, run and remove the Windows setup, as a user would.
+  try-windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_REF }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine
+      - run: tar -xf deps.tar
+      - uses: actions/download-artifact@v8
+        with:
+          name: installers
+          path: dist
+      - name: Install silently and start the app
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path main.go -Pattern '^const version = "(.*)"').Matches[0].Groups[1].Value
+          ./packaging/windows/smoke.ps1 -Step install -Setup dist/HeardThat-Setup-Windows-x64.exe -Version $version
+      - name: Listen to a recording with the installed engine
+        shell: pwsh
+        run: |
+          $env:HEARD_THAT_ENGINE = Join-Path $env:LOCALAPPDATA 'Programs\Heard That\engine'
+          go test -count=1 -v -run 'TestFromFileToAnswer|TestSoundInParts' .
+        env:
+          HEARD_THAT_MODELS: ${{ github.workspace }}\deps\models
+      - name: Uninstall silently
+        shell: pwsh
+        run: ./packaging/windows/smoke.ps1 -Step uninstall
+
+  release:
+    needs: [build, try-linux, try-windows]
+    if: github.ref_type == 'tag' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # to publish the release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installers
+          path: dist
+      - name: Add the installers to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        # A release made on the website already exists by now and only needs the files.
+          GH_REPO: ${{ github.repository }}
         run: |
-          files="dist/Heard-That-Windows.zip dist/Heard-That-Linux.tar.gz"
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" $files --clobber
+          cd dist
+          files="HeardThat-Setup-Windows-x64.exe heard-that-linux-amd64.deb HeardThat-Linux-x86_64.AppImage SHA256SUMS.txt"
+          base="https://github.com/$GH_REPO/releases/latest/download"
+          cat > notes.md <<NOTES
+          ## Download
+
+          | | |
+          | --- | --- |
+          | Windows 10 and 11 (64-bit) | [HeardThat-Setup-Windows-x64.exe]($base/HeardThat-Setup-Windows-x64.exe) |
+          | Ubuntu, Debian, Mint | [heard-that-linux-amd64.deb]($base/heard-that-linux-amd64.deb) |
+          | Any 64-bit Linux, no install | [HeardThat-Linux-x86_64.AppImage]($base/HeardThat-Linux-x86_64.AppImage) |
+
+          The installers aren't signed yet, so Windows may show a SmartScreen warning: click **More info**, then **Run anyway**.
+          NOTES
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" $files --clobber
           else
-            gh release create "$GITHUB_REF_NAME" $files --verify-tag --generate-notes --title "Heard That ${GITHUB_REF_NAME#v}"
+            gh release create "$RELEASE_TAG" $files --verify-tag --title "Heard That ${RELEASE_TAG#v}" \
+              --notes-file notes.md --generate-notes --latest
           fi
